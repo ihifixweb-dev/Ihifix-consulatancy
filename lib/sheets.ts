@@ -25,14 +25,27 @@ export async function saveToSheet(form: SheetForm, fields: Record<string, string
     attachment = { name: file.name, type: file.type || 'application/octet-stream', data: Buffer.from(await file.arrayBuffer()).toString('base64') }
   }
 
-  try {
-    const res = await fetch(url, {
+  const body = JSON.stringify({ secret, form, submittedAt: new Date().toISOString(), fields, file: attachment })
+  const send = () =>
+    fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ secret, form, submittedAt: new Date().toISOString(), fields, file: attachment }),
+      body,
       redirect: 'follow', // Apps Script answers through a redirect to googleusercontent.com
       signal: AbortSignal.timeout(25_000),
     })
+
+  try {
+    let res: Response
+    try {
+      res = await send()
+    } catch (err) {
+      // Retry once only when the connection never opened: nothing reached Google, so no row can be duplicated.
+      const code = (err as { cause?: { code?: string } })?.cause?.code ?? ''
+      if (!['UND_ERR_CONNECT_TIMEOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code)) throw err
+      console.warn(`[sheets] Connection to the sheet failed (${code}); retrying once.`)
+      res = await send()
+    }
     const text = await res.text()
     let result: { ok?: boolean; error?: string } | null = null
     try {
